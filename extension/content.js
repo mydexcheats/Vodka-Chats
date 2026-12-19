@@ -1,0 +1,695 @@
+(() => {
+  if (window.__vc) return;
+  window.__vc = true;
+
+  const FILES = "abcdefgh";
+  const TYPEW = { p: "p", pawn: "p", n: "n", knight: "n", b: "b", bishop: "b",
+                  r: "r", rook: "r", q: "q", queen: "q", k: "k", king: "k" };
+  const DEF = { enabled: true, auto: true, elo: 2000, depth: 0, showArrow: true,
+                showEval: true, showPanel: true, onlyMyTurn: true, serverUrl: "", token: "" };
+
+  const SETTLE_MS = 420;
+  const TICK_MS = 130;
+
+  let S = { ...DEF };
+  let board = null, overlay = null, svg = null, panel = null, evalbar = null;
+  let prevMap = null, prevFen = "", reqId = 0, result = null;
+  const st = { turn: "w", rights: "KQkq", ep: "-" };
+  const cache = new Map();
+  const LOG = [];
+  let panelPos = null, pingTimer = null, retryTimer = null, lastBoardWarn = 0, dumped = false;
+  let lastSig = "", lastSigAt = 0, analyzedSig = "", pointerDown = false;
+
+  function log(msg) {
+    const line = `${new Date().toLocaleTimeString()} ${msg}`;
+    LOG.push(line);
+    if (LOG.length > 200) LOG.shift();
+    console.log("[VodkaCheats]", msg);
+    const box = panel && panel.querySelector(".logbox");
+    if (box) { box.textContent = LOG.slice(-25).join("\n"); box.scrollTop = box.scrollHeight; }
+  }
+
+  function syncLock() {
+    if (!panel) return;
+    const b = panel.querySelector(".lock");
+    if (b) chrome.storage.local.get({ vcGateAuthed: false }, (v) => b.classList.toggle("on", !!v.vcGateAuthed));
+  }
+
+  function allElements(root, out = []) {
+    if (!root) return out;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let n;
+    while ((n = walker.nextNode())) {
+      out.push(n);
+      if (n.shadowRoot) allElements(n.shadowRoot, out);
+    }
+    return out;
+  }
+
+  const isUnlocked = () => !!window.__vcGateUnlocked;
+
+  window.addEventListener("vc-gate-change", (e) => {
+    if (e.detail && e.detail.unlocked) {
+      if (S.showPanel) buildPanel();
+      render();
+    } else {
+      clear();
+    }
+  });
+
+  chrome.storage.local.get(null, (v) => {
+    S = { ...DEF, ...v };
+    panelPos = v.panelPos || null;
+    if (S.showPanel && isUnlocked()) buildPanel();
+    log(`loaded elo=${S.elo} server=${S.serverUrl || "(unset)"} token=${S.token ? "set" : "MISSING"}`);
+  });
+
+  chrome.storage.onChanged.addListener((ch, a) => {
+    if (a !== "local") return;
+    let redo = false;
+    for (const [k, v] of Object.entries(ch)) {
+      if (k === "vcGateAuthed" || k === "vcGateUser") { if (k === "vcGateAuthed") syncLock(); continue; }
+      if (k === "panelPos") { panelPos = v.newValue; placePanel(); continue; }
+      S[k] = v.newValue;
+      if (["elo", "depth", "enabled", "token", "serverUrl", "onlyMyTurn"].includes(k)) redo = true;
+      if (k === "showPanel") {
+        if (v.newValue && isUnlocked()) buildPanel();
+        else if (!v.newValue) { panel && panel.remove(); panel = null; }
+      }
+    }
+    if (redo && isUnlocked()) forceAnalyze();
+    else render();
+    if (panel) syncPanel();
+  });
+
+  chrome.runtime.onMessage.addListener((m) => {
+    if (m.type === "analyze-now") forceAnalyze();
+  });
+
+  /* ---------- board ---------- */
+  function findBoard() {
+    for (const el of allElements(document.documentElement)) {
+      const t = el.tagName && el.tagName.toLowerCase();
+      if (t === "wc-chess-board" || t === "chess-board") return el;
+    }
+    return null;
+  }
+
+  setInterval(() => {
+    if (!S.enabled) {
+      if (board) { board = null; clear(); log("disabled"); }
+      return;
+    }
+    const b = findBoard();
+    if (b === board) return;
+    board = b;
+    if (!board) return;
+    log(`board found <${board.tagName.toLowerCase()}> shadow=${!!board.shadowRoot}`);
+    ensureOverlay();
+    board.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+    addEventListener("pointerup", () => {
+      pointerDown = false;
+      lastSigAt = Date.now();
+      lastSig = "";
+    }, true);
+    prevMap = null; st.turn = "w"; st.rights = "KQkq"; st.ep = "-";
+    lastSig = ""; analyzedSig = ""; dumped = false;
+    updateColorLabel();
+  }, 400);
+
+  setInterval(() => {
+    if (S.enabled && !board && Date.now() - lastBoardWarn > 10000) {
+      lastBoardWarn = Date.now();
+      log("no board element on this page yet");
+    }
+  }, 10000);
+
+  addEventListener("scroll", render, true);
+  addEventListener("resize", render);
+  addEventListener("keydown", (e) => {
+    if (!e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === "a") { e.preventDefault(); forceAnalyze(); }
+    if (k === "h") { e.preventDefault(); panel && panel.classList.toggle("min"); }
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      S.elo = Math.max(800, Math.min(3200, S.elo + (e.key === "ArrowRight" ? 100 : -100)));
+      chrome.storage.local.set({ elo: S.elo });
+      forceAnalyze();
+    }
+  });
+
+  const alg = (f, r) => FILES[f] + (r + 1);
+  const unalg = (s) => [FILES.indexOf(s[0]), +s[1] - 1];
+
+  function isFlipped() {
+    let el = board;
+    for (let i = 0; i < 8 && el; i++, el = el.parentElement || el.host || null) {
+      if (el.classList && el.classList.contains("flipped")) return true;
+      if (el.getAttribute && el.getAttribute("data-flipped") === "true") return true;
+    }
+    return false;
+  }
+
+  function myColor() {
+    return isFlipped() ? "b" : "w";
+  }
+
+  function isDragging() {
+    if (!board) return false;
+    if (pointerDown) return true;
+    if (board.classList.contains("dragging")) return true;
+    return !!board.querySelector(".dragging, .drag, .piece-drag");
+  }
+
+  function updateColorLabel() {
+    if (!panel) return;
+    const el = panel.querySelector(".me");
+    if (!el) return;
+    const c = myColor();
+    el.textContent = c === "w" ? "playing white" : "playing black";
+    el.className = "me " + c;
+  }
+
+  function classify(el) {
+    const list = [...el.classList].map((c) => c.toLowerCase());
+
+    for (const c of list) {
+      const m = /^(white|black|w|b)[-_]?(pawn|knight|bishop|rook|queen|king|p|n|b|r|q|k)$/
+        .exec(c.replace(/\s+/g, ""));
+      if (m) return { color: m[1][0] === "w" ? "w" : "b", type: TYPEW[m[2]] };
+    }
+
+    const dp = (el.getAttribute && (el.getAttribute("data-piece") || "")) || "";
+    if (dp) {
+      const m = /^([wb])?([pnbrqk])$/i.exec(dp.trim());
+      if (m) {
+        let color = m[1] && m[1].toLowerCase();
+        if (!color) {
+          const dc = (el.getAttribute("data-color") || "").toLowerCase();
+          color = dc.startsWith("w") ? "w" : dc.startsWith("b") ? "b" : null;
+        }
+        if (color) return { color, type: m[2].toLowerCase() };
+      }
+    }
+
+    const color = list.includes("w") || list.includes("white") ? "w"
+                : list.includes("b") || list.includes("black") ? "b" : null;
+    if (!color) return null;
+    const rest = list.filter((c) => !["w", "b", "white", "black", "piece"].includes(c));
+    const type = rest.find((c) => c.length === 1 && "pnbrqk".includes(c))
+              || TYPEW[rest.find((c) => TYPEW[c])];
+    return type ? { color, type } : null;
+  }
+
+  function snapshot() {
+    if (!board) return null;
+    const rect = board.getBoundingClientRect();
+    if (!rect.width) return null;
+    const sqSize = rect.width / 8;
+    const flip = isFlipped();
+    const map = {};
+
+    for (const el of allElements(board)) {
+      if (el === board || !el.classList || !el.classList.length) continue;
+      const info = classify(el);
+      if (!info) continue;
+      const r = el.getBoundingClientRect();
+      if (!r.width) continue;
+      if (r.width > sqSize * 1.9 || r.height > sqSize * 1.9) continue;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const col = Math.floor((cx - rect.left) / sqSize);
+      const row = Math.floor((cy - rect.top) / sqSize);
+      if (col < 0 || col > 7 || row < 0 || row > 7) continue;
+      const f = flip ? 7 - col : col;
+      const rk = flip ? row : 7 - row;
+      const sq = alg(f, rk);
+      if (!map[sq]) map[sq] = info.color === "w" ? info.type.toUpperCase() : info.type;
+    }
+    return map;
+  }
+
+  const sigOf = (map) => FILES.length + Object.keys(map).sort()
+    .map((s) => s + map[s]).join("") + myColor();
+
+  /* the turn comes from the page, never from diffing */
+  function turnFromBoard(map) {
+    let el = board;
+    for (let i = 0; i < 6 && el; i++, el = el.parentElement) {
+      const p = el.getAttribute && (el.getAttribute("data-ply") || el.getAttribute("data-movecount"));
+      if (p && /^\d+$/.test(p)) return +p % 2 === 0 ? "w" : "b";
+    }
+
+    const nodes = document.querySelectorAll(
+      ".move-list .node, wc-move-list .node, .play-controller-moves .node, .move-list-wrapper .node");
+    if (nodes.length) return nodes.length % 2 === 0 ? "w" : "b";
+
+    const hl = board.querySelector(".highlight")
+      || (board.shadowRoot && board.shadowRoot.querySelector(".highlight"));
+    if (hl) {
+      const sq = [...hl.classList].find((c) => /^square-[1-8][1-8]$/.test(c));
+      if (sq) {
+        const p = map[alg(+sq.slice(7)[0] - 1, +sq.slice(7)[1] - 1)];
+        if (p) return p === p.toUpperCase() ? "b" : "w";
+      }
+    }
+    return st.turn || "w";
+  }
+
+  function buildFen(map) {
+    const rows = [];
+    for (let r = 7; r >= 0; r--) {
+      let row = "", gap = 0;
+      for (let f = 0; f < 8; f++) {
+        const p = map[alg(f, r)];
+        if (p) { if (gap) { row += gap; gap = 0; } row += p; } else gap++;
+      }
+      if (gap) row += gap;
+      rows.push(row);
+    }
+    return `${rows.join("/")} ${st.turn} ${st.rights || "-"} ${st.ep} 0 1`;
+  }
+
+  function detectMove(a, b) {
+    const from = [], to = [];
+    for (const s in a) if (a[s] !== b[s]) from.push(s);
+    for (const s in b) if (b[s] !== a[s]) to.push(s);
+    if (from.length === 1 && to.length === 1) return { from: from[0], to: to[0], piece: b[to[0]] };
+    const kf = from.find((s) => a[s] && a[s].toLowerCase() === "k");
+    if (kf) {
+      const kt = to.find((s) => b[s] && b[s].toLowerCase() === "k");
+      if (kt) return { from: kf, to: kt, piece: b[kt] };
+    }
+    return null;
+  }
+
+  function updateState(map) {
+    if (!prevMap) {
+      let r = "";
+      if (map.e1 === "K" && map.h1 === "R") r += "K";
+      if (map.e1 === "K" && map.a1 === "R") r += "Q";
+      if (map.e8 === "k" && map.h8 === "r") r += "k";
+      if (map.e8 === "k" && map.a8 === "r") r += "q";
+      st.rights = r || "-";
+      st.turn = turnFromBoard(map);
+      prevMap = map;
+      return;
+    }
+
+    const next = turnFromBoard(map);
+    const moved = next !== st.turn;
+
+    // only trust rights/en-passant when a real move actually happened
+    if (moved) {
+      const mv = detectMove(prevMap, map);
+      st.ep = "-";
+      if (mv) {
+        const [ff, fr] = unalg(mv.from);
+        const [tf, tr] = unalg(mv.to);
+        if (mv.piece.toLowerCase() === "p" && Math.abs(tr - fr) === 2) {
+          const cap = map[alg(tf - 1, tr)] || map[alg(tf + 1, tr)];
+          if (cap && cap.toLowerCase() === "p") st.ep = alg(tf, (fr + tr) / 2);
+        }
+        if (mv.piece === "K") st.rights = st.rights.replace(/[KQ]/g, "");
+        if (mv.piece === "k") st.rights = st.rights.replace(/[kq]/g, "");
+        for (const [sq, ch] of [["h1", "K"], ["a1", "Q"], ["h8", "k"], ["a8", "q"]])
+          if (mv.from === sq || mv.to === sq) st.rights = st.rights.replace(ch, "");
+        st.rights = st.rights.replace(/-/g, "") || "-";
+      }
+    }
+    st.turn = next;
+    prevMap = map;
+  }
+
+  /* ---------- analysis ---------- */
+  function forceAnalyze() {
+    analyzedSig = "";
+    lastSig = "";
+    lastSigAt = 0;
+    analyze(true);
+  }
+
+  function dumpOnce() {
+    if (dumped || !board) return;
+    dumped = true;
+    const els = allElements(board);
+    const sample = els.slice(0, 20)
+      .map((e) => `<${e.tagName.toLowerCase()} class="${e.className}">`).join(" ");
+    log(`--- AUTO DUMP elements=${els.length} ---`);
+    log(sample);
+  }
+
+  setInterval(() => {
+    if (!isUnlocked() || !S.enabled || !S.auto || !board) return;
+    const map = snapshot();
+    if (!map || !Object.keys(map).length) return;
+    const sig = sigOf(map);
+    const now = Date.now();
+
+    if (sig !== lastSig) { lastSig = sig; lastSigAt = now; return; }
+    if (now - lastSigAt < SETTLE_MS) return;
+    if (isDragging()) return;
+    if (sig === analyzedSig) return;
+
+    analyzedSig = sig;
+    analyze(false);
+  }, TICK_MS);
+
+  async function analyze(force) {
+    if (!S.enabled) { log("analyze skipped: disabled"); return; }
+    if (!board) { log("analyze skipped: no board"); return; }
+    const map = snapshot();
+    if (!map || !Object.keys(map).length) {
+      log(`analyze skipped: 0 pieces read (elements=${allElements(board).length})`);
+      dumpOnce();
+      return;
+    }
+    updateState(map);
+    updateColorLabel();
+
+    if (S.onlyMyTurn && !force && st.turn !== myColor()) {
+      result = null;
+      clear();
+      setStatus("waiting for opponent");
+      if (panel) {
+        panel.querySelector(".lines").innerHTML = "";
+        const m = panel.querySelector(".lines-depth");
+        if (m) m.textContent = "";
+      }
+      return;
+    }
+
+    const fen = buildFen(map);
+    if (fen === prevFen) { if (!result) setStatus("your move"); return; }
+    prevFen = fen;
+
+    if (cache.has(fen)) { result = cache.get(fen); render(); setStatus("your move"); return; }
+
+    const id = ++reqId;
+    setStatus("thinking…");
+    const depth = S.depth > 0 ? S.depth : Math.round(8 + (S.elo - 800) / 200);
+    log(`→ request elo=${S.elo} depth=${depth} turn=${st.turn} me=${myColor()}`);
+    let res;
+    try {
+      res = await new Promise((r) =>
+        chrome.runtime.sendMessage({ type: "analyze", payload: { fen, elo: S.elo, depth, multipv: 3 } }, r)
+      );
+    } catch (e) {
+      res = { ok: false, error: "message failed: " + e.message };
+    }
+    if (id !== reqId) { log("stale response dropped"); return; }
+    if (!res) { log("← no response from background"); setStatus("no response"); retry(); return; }
+    if (!res.ok) {
+      log(`← error: ${res.error}`);
+      setStatus(res.error || "error");
+      result = { error: res.error, fen };
+      render();
+      retry();
+      return;
+    }
+    log(`← ok bestmove=${res.data?.bestmove}`);
+    result = { ...res.data, fen };
+    cache.set(fen, result);
+    if (cache.size > 250) cache.delete(cache.keys().next().value);
+    setStatus("your move");
+    render();
+  }
+
+  function retry() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => forceAnalyze(), 4000);
+  }
+
+  /* ---------- panel ---------- */
+  const ICONS = {
+    knight: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21h14"/><path d="M7 21v-2.5c0-1.2.6-2.3 1.6-3l1.4-1c.5-.4.6-1.1.2-1.6l-.7-.9H7.5c-1.1 0-2-.9-2-2 0-.6.3-1.2.8-1.6L10 5l1.5-2 2.5 1.5c2.8 1.7 4.5 4.7 4.5 8V21"/></svg>',
+    key: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2"/><path d="m16 7 2.5 2.5"/><path d="m19 4 1.5 1.5"/></svg>',
+    minus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 12h12"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 6v12"/><path d="M6 12h12"/></svg>',
+    bolt: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>',
+    arrow: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5"/><path d="M9 5h10v10"/></svg>',
+    bar: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 4v16"/><path d="M7 14v6"/><path d="M17 9v11"/></svg>',
+    turn: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
+    play: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5v14l11-7Z"/></svg>',
+    chev: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
+  };
+
+  function eloTier(v) {
+    if (v < 1100) return "Beginner";
+    if (v < 1500) return "Casual";
+    if (v < 1900) return "Club";
+    if (v < 2300) return "Expert";
+    if (v < 2700) return "Master";
+    return "Engine";
+  }
+
+  function paintSlider(slider) {
+    const min = +slider.min || 800, max = +slider.max || 3200;
+    const pct = Math.max(0, Math.min(100, ((+slider.value - min) / (max - min)) * 100));
+    slider.style.background = `linear-gradient(90deg,#f3f4f6 ${pct}%,#23262e ${pct}%)`;
+  }
+
+  function buildPanel() {
+    if (panel || !isUnlocked()) return;
+    panel = document.createElement("div");
+    panel.id = "vc-panel";
+    panel.innerHTML = `
+      <div class="h">
+        <span class="mark">${ICONS.knight}</span>
+        <div class="title-wrap"><span class="title">VodkaCheats</span><span class="dot"></span></div>
+        <span class="sp"></span>
+        <div class="h-actions">
+          <button class="lock" title="Account">${ICONS.key}</button>
+          <button class="min" title="Minimize">${ICONS.minus}</button>
+        </div>
+      </div>
+      <div class="b">
+        <div class="meta"><div class="me"></div><div class="st"></div></div>
+        <div class="ctrl">
+          <div class="ctrl-top">
+            <label>Strength</label>
+            <div class="elo-wrap"><span class="tier">${eloTier(S.elo)}</span><output>${S.elo}</output></div>
+          </div>
+          <input type="range" min="800" max="3200" step="50" value="${S.elo}">
+          <div class="ticks"><span>800</span><span>2000</span><span>3200</span></div>
+        </div>
+        <div class="toggles">
+          <button data-t="auto">${ICONS.bolt}<span class="lbl">Auto</span><span class="ind"></span></button>
+          <button data-t="showArrow">${ICONS.arrow}<span class="lbl">Arrow</span><span class="ind"></span></button>
+          <button data-t="showEval">${ICONS.bar}<span class="lbl">Eval bar</span><span class="ind"></span></button>
+          <button data-t="onlyMyTurn">${ICONS.turn}<span class="lbl">My turn</span><span class="ind"></span></button>
+        </div>
+        <div class="lines-card">
+          <div class="lines-head"><span>Top lines</span><span class="lines-depth"></span></div>
+          <div class="lines"></div>
+        </div>
+        <button class="go">${ICONS.play}<span>Analyze</span><kbd>Alt+A</kbd></button>
+        <details class="diag">
+          <summary><span>Diagnostics</span>${ICONS.chev}</summary>
+          <div class="diag-body">
+            <div class="row">
+              <button class="test">Test</button>
+              <button class="dump">Dump DOM</button>
+              <button class="copylog">Copy log</button>
+            </div>
+            <div class="logbox"></div>
+          </div>
+        </details>
+      </div>`;
+    document.body.appendChild(panel);
+    placePanel();
+    updateColorLabel();
+
+    const head = panel.querySelector(".h");
+    let drag = null;
+    head.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".min, .lock")) return;
+      const r = panel.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+      e.preventDefault();
+    });
+    addEventListener("mousemove", (e) => {
+      if (!drag) return;
+      panelPos = { x: e.clientX - drag.dx, y: e.clientY - drag.dy };
+      placePanel();
+    });
+    addEventListener("mouseup", () => {
+      if (drag) { chrome.storage.local.set({ panelPos }); drag = null; }
+    });
+
+    const minBtn = panel.querySelector(".min");
+    minBtn.onclick = () => {
+      const m = panel.classList.toggle("min");
+      minBtn.innerHTML = m ? ICONS.plus : ICONS.minus;
+      minBtn.title = m ? "Expand" : "Minimize";
+    };
+    panel.querySelector(".lock").onclick = () => window.__vcGateOpen && window.__vcGateOpen();
+    panel.querySelector(".go").onclick = () => forceAnalyze();
+    panel.querySelector(".test").onclick = async () => {
+      log("manual test");
+      let r;
+      try { r = await new Promise((x) => chrome.runtime.sendMessage({ type: "ping" }, x)); }
+      catch (e) { r = { ok: false, error: e.message }; }
+      log(`test: ${r?.ok ? "reachable" : "failed — " + (r?.error || "?")}`);
+    };
+    panel.querySelector(".dump").onclick = () => { if (board) { dumped = false; dumpOnce(); } };
+    panel.querySelector(".copylog").onclick = () => {
+      navigator.clipboard.writeText(LOG.join("\n"));
+      log("log copied");
+    };
+    const slider = panel.querySelector("input");
+    slider.oninput = (e) => {
+      S.elo = +e.target.value;
+      panel.querySelector("output").textContent = S.elo;
+      panel.querySelector(".tier").textContent = eloTier(S.elo);
+      paintSlider(slider);
+      chrome.storage.local.set({ elo: S.elo });
+    };
+    slider.onchange = () => forceAnalyze();
+    panel.querySelectorAll("button[data-t]").forEach((b) => {
+      b.onclick = () => chrome.storage.local.set({ [b.dataset.t]: !S[b.dataset.t] });
+    });
+
+    syncPanel();
+    syncLock();
+    log("panel ready");
+    ping();
+    clearInterval(pingTimer);
+    pingTimer = setInterval(ping, 15000);
+  }
+
+  function placePanel() {
+    if (!panel) return;
+    const p = panelPos || { x: innerWidth - 340, y: 84 };
+    panel.style.left = Math.max(8, Math.min(innerWidth - 324, p.x)) + "px";
+    panel.style.top = Math.max(8, Math.min(innerHeight - 120, p.y)) + "px";
+  }
+
+  function syncPanel() {
+    if (!panel) return;
+    const slider = panel.querySelector("input");
+    panel.querySelector("output").textContent = S.elo;
+    panel.querySelector(".tier").textContent = eloTier(S.elo);
+    slider.value = S.elo;
+    paintSlider(slider);
+    panel.querySelectorAll("button[data-t]").forEach((b) => b.classList.toggle("on", !!S[b.dataset.t]));
+  }
+
+  function setStatus(t) {
+    if (panel) panel.querySelector(".st").textContent = t;
+  }
+
+  async function ping() {
+    let r;
+    try { r = await new Promise((x) => chrome.runtime.sendMessage({ type: "ping" }, x)); }
+    catch { r = { ok: false, error: "message failed" }; }
+    const d = panel && panel.querySelector(".dot");
+    if (d) d.className = "dot " + (r && r.ok ? "ok" : "bad");
+    if (!r || !r.ok) { setStatus(r?.error || "server down"); log(`ping: ${r?.error || "down"}`); }
+    else if (panel && !panel.querySelector(".st").textContent) setStatus("");
+  }
+
+  /* ---------- drawing ---------- */
+  function ensureOverlay() {
+    if (overlay) return;
+    overlay = document.createElement("div");
+    overlay.id = "vc-overlay";
+    overlay.innerHTML = "<svg></svg>";
+    document.body.appendChild(overlay);
+    svg = overlay.querySelector("svg");
+    evalbar = document.createElement("div");
+    evalbar.id = "vc-eval";
+    evalbar.innerHTML = "<i></i>";
+    document.body.appendChild(evalbar);
+  }
+
+  function clear() {
+    svg && (svg.innerHTML = "");
+    evalbar && (evalbar.style.display = "none");
+  }
+
+  function center(f, r, rect, sq, flip) {
+    return {
+      x: rect.left + (flip ? 7 - f + 0.5 : f + 0.5) * sq,
+      y: rect.top + (flip ? r + 0.5 : 7 - r + 0.5) * sq,
+    };
+  }
+
+  function scoreNum(line) {
+    if (!line || !line.score) return 0;
+    const [kind, val] = line.score.split(" ");
+    return kind === "mate" ? (+val > 0 ? 15 : -15) : +val / 100;
+  }
+
+  function render() {
+    if (!overlay || !board) return;
+    if (!isUnlocked()) return clear();
+    const rect = board.getBoundingClientRect();
+    if (!rect.width) return clear();
+    if (!result || !result.fen) return clear();
+
+    const sq = rect.width / 8;
+    const flip = isFlipped();
+    svg.innerHTML = "";
+
+    if (S.showArrow && result.bestmove && result.bestmove.length >= 4) {
+      const A = center(...unalg(result.bestmove.slice(0, 2)), rect, sq, flip);
+      const B = center(...unalg(result.bestmove.slice(2, 4)), rect, sq, flip);
+      const dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len, uy = dy / len, w = sq * 0.13;
+      const s = { x: A.x + ux * sq * 0.14, y: A.y + uy * sq * 0.14 };
+      const h = { x: B.x - ux * sq * 0.12, y: B.y - uy * sq * 0.12 };
+      const b = { x: h.x - ux * sq * 0.3, y: h.y - uy * sq * 0.3 };
+      const p1 = { x: b.x - uy * w, y: b.y + ux * w };
+      const p2 = { x: b.x + uy * w, y: b.y - ux * w };
+      const ns = "http://www.w3.org/2000/svg";
+      const line = document.createElementNS(ns, "line");
+      Object.entries({ x1: s.x, y1: s.y, x2: b.x, y2: b.y, stroke: "#3ddc84",
+        "stroke-width": sq * 0.16, "stroke-linecap": "round", opacity: 0.85 })
+        .forEach(([k, v]) => line.setAttribute(k, v));
+      const poly = document.createElementNS(ns, "polygon");
+      poly.setAttribute("points", `${h.x},${h.y} ${p1.x},${p1.y} ${p2.x},${p2.y}`);
+      poly.setAttribute("fill", "#3ddc84");
+      poly.setAttribute("opacity", 0.85);
+      svg.append(line, poly);
+    }
+
+    const lines = (result.lines || []).slice(0, 3);
+    if (S.showEval && lines.length) {
+      const white = Math.max(0, Math.min(1, 0.5 + scoreNum(lines[0]) / 12));
+      evalbar.style.display = "block";
+      evalbar.style.left = rect.left - 18 + "px";
+      evalbar.style.top = rect.top + "px";
+      evalbar.style.height = rect.height + "px";
+      evalbar.firstChild.style.height = (flip ? 1 - white : white) * 100 + "%";
+      evalbar.firstChild.style.background = flip ? "#22262d" : "#e9e9e9";
+    } else evalbar.style.display = "none";
+
+    if (panel) {
+      const box = panel.querySelector(".lines");
+      const meta = panel.querySelector(".lines-depth");
+      box.innerHTML = "";
+      if (meta) {
+        const d = lines[0]?.depth || (S.depth > 0 ? S.depth : Math.round(8 + (S.elo - 800) / 200));
+        meta.textContent = lines.length ? `depth ${d}` : "";
+      }
+      for (const l of lines) {
+        const row = document.createElement("div");
+        row.className = "line-row";
+        const sc = document.createElement("span");
+        const isMate = l.score?.startsWith("mate");
+        const num = scoreNum(l);
+        sc.className = "line-score " + (isMate ? "mate" : num > 0.2 ? "pos" : num < -0.2 ? "neg" : "");
+        sc.textContent = isMate
+          ? "#" + l.score.split(" ")[1]
+          : (num > 0 ? "+" : "") + num.toFixed(2);
+        const pv = document.createElement("span");
+        pv.className = "line-pv";
+        pv.textContent = (l.pv || []).slice(0, 5).join(" ");
+        row.append(sc, pv);
+        box.appendChild(row);
+      }
+    }
+  }
+})();

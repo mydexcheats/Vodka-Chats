@@ -1,0 +1,120 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  width:300px;padding:18px;
+  display:flex;flex-direction:column;gap:14px;
+  font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif;
+  background:#0d0e11;color:#f3f4f6;
+  -webkit-font-smoothing:antialiased;
+}
+.head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+}
+.brand{
+  display:flex;align-items:center;gap:10px;
+}
+.logo{
+  width:32px;height:32px;flex:none;display:grid;place-items:center;
+  border-radius:8px;color:#f3f4f6;
+  background:#17191e;border:1px solid #262a33;
+  box-shadow:0 1px 0 rgba(255,255,255,.045) inset;
+}
+.head-text{display:flex;flex-direction:column;gap:2px}
+h1{font-size:13.5px;font-weight:600;letter-spacing:-.01em;color:#f5f6f8;line-height:1.15}
+.sub{font-size:11px;color:#727986;line-height:1.15}
+.status-dot{
+  width:7px;height:7px;border-radius:50%;flex:none;
+  background:#555b67;
+}
+.status-dot.ok{background:#34c77b}
+.status-dot.bad{background:#e5534b}
+
+#acct{
+  display:flex;align-items:center;gap:12px;
+  background:#131519;border:1px solid #22252d;
+  border-radius:10px;padding:12px 13px;
+}
+.acct-meta{
+  flex:1;min-width:0;
+  display:flex;flex-direction:column;gap:3px;
+}
+.acct-lbl{font-size:10.5px;font-weight:500;color:#6c727f;line-height:1}
+#acctName{
+  font-size:12.5px;color:#b0b6c2;line-height:1.2;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#acctName.on{color:#34c77b;font-weight:600}
+
+button{
+  width:100%;height:38px;padding:0 13px;
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  border-radius:8px;cursor:pointer;
+  font:500 12.5px/1 inherit;
+  border:1px solid #242831;background:#16181d;color:#e5e7eb;
+  transition:background .15s,border-color .15s,transform .1s;
+}
+button:hover{background:#1d2026;border-color:#323743}
+button:active{transform:scale(.992)}
+button svg{flex:none;opacity:.85}
+button.p{
+  border:0;background:#f3f4f6;color:#0b0c0e;font-weight:600;
+}
+button.p:hover{background:#ffffff}
+button.p svg{opacity:1}
+button[disabled]{opacity:.45;cursor:default;pointer-events:none}
+
+#acct button{
+  width:auto;flex:none;height:30px;padding:0 11px;border-radius:7px;
+  font-size:11.5px;background:#1c1f26;border:1px solid #2b2f3a;
+}
+#acct button:hover{background:#242730}
+#acct button.out{
+  background:#221315;border-color:#422327;color:#f28f8f;
+}
+#acct button.out:hover{background:#2c181b}
+
+.actions{display:flex;flex-direction:column;gap:8px}
+.foot{
+  display:flex;align-items:center;gap:8px;
+  padding-top:12px;border-top:1px solid #1e2027;
+}
+#s{font-size:11.5px;color:#787f8c;line-height:1.3;word-break:break-word}
+</style></head><body>
+<div class="head">
+  <div class="brand">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 21h14"/><path d="M7 21v-2.5c0-1.2.6-2.3 1.6-3l1.4-1c.5-.4.6-1.1.2-1.6l-.7-.9H7.5c-1.1 0-2-.9-2-2 0-.6.3-1.2.8-1.6L10 5l1.5-2 2.5 1.5c2.8 1.7 4.5 4.7 4.5 8V21"/>
+      </svg>
+    </div>
+    <div class="head-text">
+      <h1>VodkaCheats</h1>
+      <div class="sub">Chess engine overlay</div>
+    </div>
+  </div>
+  <span class="status-dot" id="dot"></span>
+</div>
+<div id="acct">
+  <div class="acct-meta">
+    <div class="acct-lbl">Account</div>
+    <div id="acctName">checking…</div>
+  </div>
+  <button id="auth" disabled>—</button>
+</div>
+<div class="actions">
+  <button id="on" class="p">Toggle overlay</button>
+  <button id="an">
+    <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7Z"/></svg>
+    <span>Analyze now</span>
+  </button>
+  <button id="opt">
+    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
+    <span>Server settings</span>
+  </button>
+</div>
+<div class="foot">
+  <span class="status-dot" id="footDot"></span>
+  <div id="s">checking…</div>
+</div>
+<script src="popup.js"></script></body></html>

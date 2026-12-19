@@ -1,0 +1,5 @@
+{
+  "mode": "ngrok",
+  "static_domain": "your-name.ngrok-free.app",
+  "public_url": ""
+}
