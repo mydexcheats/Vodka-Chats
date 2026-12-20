@@ -135,6 +135,13 @@ html:not([data-vc-unlocked]) #vc-overlay{
   font-variant-numeric:tabular-nums;
 }
 
+#vc-panel .delay-ctrl{gap:8px}
+#vc-panel .delay-row{margin-top:6px}
+#vc-panel .delay-ctrl output{
+  font-size:11.5px;
+  font-variant-numeric:tabular-nums;
+}
+
 #vc-panel .toggles{
   display:grid;grid-template-columns:repeat(2,1fr);gap:8px;
 }

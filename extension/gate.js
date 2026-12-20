@@ -2,13 +2,17 @@
   if (window.__vcGate) return;
   window.__vcGate = true;
 
-  const USER = "Admin123";
-  const PASS = "Admin123";
+  const USER = "ProPass";
+  const PASS = "Password123";
   const AUTH = "vcGateAuthed", NAME = "vcGateUser", SKIP = "vcgSkipped";
   const ALWAYS_PROMPT = true;
+  const GUEST_LIMIT = 5;
+  const GUEST_COUNT = "vcGateGuestGames";
+  const GUEST_LAST_GAME = "vcGateGuestLastGame";
 
   let authed = false, user = "", avatar = "", root = null, chip = null, chipTimer = 0, isOpen = false;
   let noticeTimer = 0, welcomeTimer = 0, welcoming = false, unlocked = false;
+  let guestLimitReached = false;
 
   // interactive canvas state
   let canvas = null, ctx = null, raf = 0, cw = 0, ch = 0, dpr = 1;
@@ -630,6 +634,37 @@
     if (isInfo) noticeTimer = setTimeout(() => el.classList.remove("on"), 3200);
   }
 
+  function currentGameId() {
+    const match = location.pathname.match(/\/game\/(?:live|daily)\/([^/?#]+)/i);
+    return match ? location.hostname + ":" + match[1] : "";
+  }
+
+  function checkGuestAccess(done) {
+    chrome.storage.local.get([GUEST_COUNT, GUEST_LAST_GAME], (v) => {
+      const count = Number(v[GUEST_COUNT]) || 0;
+      const gameId = currentGameId();
+      const lastGame = v[GUEST_LAST_GAME] || "";
+      if (gameId && gameId !== lastGame) {
+        if (count >= GUEST_LIMIT) {
+          guestLimitReached = true;
+          done(false);
+          return;
+        }
+        chrome.storage.local.set({
+          [GUEST_COUNT]: count + 1,
+          [GUEST_LAST_GAME]: gameId
+        }, () => {
+          guestLimitReached = false;
+          done(true);
+        });
+        return;
+      }
+          const hasUnfinishedAllowedGame = !!gameId && gameId === lastGame && count <= GUEST_LIMIT;
+          guestLimitReached = count >= GUEST_LIMIT && !hasUnfinishedAllowedGame;
+          done(!guestLimitReached);
+    });
+  }
+
   function paintCard() {
     const card = root.querySelector("#vcg-card");
 
@@ -726,6 +761,7 @@
     card.querySelector("form").onsubmit = (e) => { e.preventDefault(); attempt(); };
     card.querySelector("#vcg-discord").onclick = () => attemptDiscord(card);
     card.querySelector('[data-a="skip"]').onclick = skip;
+    if (guestLimitReached) showMsg(card, "Guest limit reached: guests can play 5 games. Sign in to ProPass for unlimited access.", false);
     setTimeout(() => { const u = card.querySelector("#vcg-u"); u && u.focus(); }, 180);
   }
 
@@ -763,6 +799,9 @@
     authed = true;
     user = res.user?.name || "Player";
     avatar = res.user?.picture || "";
+    try {
+      chrome.storage.local.set({ [AUTH]: true, [NAME]: user, vcGateGuest: false });
+    } catch {}
     card.classList.add("exit-to-welcome");
     setTimeout(() => showWelcome(user), 260);
   }
@@ -824,7 +863,7 @@
 
     if (u.toLowerCase() === USER.toLowerCase() && p === PASS) {
       authed = true; user = USER;
-      try { chrome.storage.local.set({ [AUTH]: true, [NAME]: USER }); } catch {}
+      try { chrome.storage.local.set({ [AUTH]: true, [NAME]: USER, vcGateGuest: false }); } catch {}
       btn.classList.add("ok");
       btn.disabled = true;
       btn.innerHTML = ICON_CHECK + "<span>Signed in</span>";
@@ -859,8 +898,16 @@
 
   function skip() {
     try { sessionStorage.setItem(SKIP, "1"); } catch {}
-    setUnlocked(true);
-    close();
+    try { chrome.storage.local.set({ vcGateGuest: true }); } catch {}
+    checkGuestAccess((allowed) => {
+      if (!allowed) {
+        setUnlocked(false);
+        if (root) paintCard();
+        return;
+      }
+      setUnlocked(true);
+      close();
+    });
   }
 
   function open() {
@@ -980,6 +1027,25 @@
   } catch {
     boot();
   }
+
+  let observedGuestGame = "";
+  setInterval(() => {
+    let skipped = false;
+    try { skipped = sessionStorage.getItem(SKIP) === "1"; } catch {}
+    if (authed || !skipped) return;
+    const gameId = currentGameId();
+    if (!gameId || gameId === observedGuestGame) return;
+    observedGuestGame = gameId;
+    checkGuestAccess((allowed) => {
+      if (allowed) {
+        setUnlocked(true);
+        return;
+      }
+      setUnlocked(false);
+      if (!isOpen) open();
+      else if (root) paintCard();
+    });
+  }, 500);
 
   chrome.runtime.onMessage.addListener((m, _s, reply) => {
     if (m.type === "gate-open") { open(); reply({ ok: true }); return true; }

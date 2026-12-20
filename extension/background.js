@@ -1,5 +1,5 @@
 const DEF = { serverUrl: "", token: "" };
-const PORT = 8765;
+const PORT = 8766;
 const DISCORD_CLIENT_ID = "1583588277003485196";
 
 const get = async () => ({ ...DEF, ...(await chrome.storage.local.get(DEF)) });

@@ -5,8 +5,9 @@
   const FILES = "abcdefgh";
   const TYPEW = { p: "p", pawn: "p", n: "n", knight: "n", b: "b", bishop: "b",
                   r: "r", rook: "r", q: "q", queen: "q", k: "k", king: "k" };
-  const DEF = { enabled: true, auto: true, elo: 2000, depth: 0, showArrow: true,
-                showEval: true, showPanel: true, onlyMyTurn: true, serverUrl: "", token: "" };
+  const DEF = { enabled: true, auto: true, autoMove: true, elo: 2000, depth: 0, showArrow: true,
+                showEval: true, showPanel: true, onlyMyTurn: true, moveDelayMin: 2000, moveDelayMax: 4000,
+                serverUrl: "", token: "" };
 
   const SETTLE_MS = 420;
   const TICK_MS = 130;
@@ -19,6 +20,9 @@
   const LOG = [];
   let panelPos = null, pingTimer = null, retryTimer = null, lastBoardWarn = 0, dumped = false;
   let lastSig = "", lastSigAt = 0, analyzedSig = "", pointerDown = false;
+  let autoMoving = false, moveTimer = null, lastPlayed = "";
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function log(msg) {
     const line = `${new Date().toLocaleTimeString()} ${msg}`;
@@ -61,7 +65,7 @@
     S = { ...DEF, ...v };
     panelPos = v.panelPos || null;
     if (S.showPanel && isUnlocked()) buildPanel();
-    log(`loaded elo=${S.elo} server=${S.serverUrl || "(unset)"} token=${S.token ? "set" : "MISSING"}`);
+    log(`loaded elo=${S.elo} server=${S.serverUrl || "(unset)"} token=${S.token ? "set" : "MISSING"} autoplay=${S.autoMove}`);
   });
 
   chrome.storage.onChanged.addListener((ch, a) => {
@@ -71,7 +75,7 @@
       if (k === "vcGateAuthed" || k === "vcGateUser") { if (k === "vcGateAuthed") syncLock(); continue; }
       if (k === "panelPos") { panelPos = v.newValue; placePanel(); continue; }
       S[k] = v.newValue;
-      if (["elo", "depth", "enabled", "token", "serverUrl", "onlyMyTurn"].includes(k)) redo = true;
+      if (["elo", "depth", "enabled", "token", "serverUrl", "onlyMyTurn", "autoMove"].includes(k)) redo = true;
       if (k === "showPanel") {
         if (v.newValue && isUnlocked()) buildPanel();
         else if (!v.newValue) { panel && panel.remove(); panel = null; }
@@ -131,6 +135,7 @@
     const k = e.key.toLowerCase();
     if (k === "a") { e.preventDefault(); forceAnalyze(); }
     if (k === "h") { e.preventDefault(); panel && panel.classList.toggle("min"); }
+    if (k === "m") { e.preventDefault(); chrome.storage.local.set({ autoMove: !S.autoMove }); }
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
       S.elo = Math.max(800, Math.min(3200, S.elo + (e.key === "ArrowRight" ? 100 : -100)));
@@ -342,6 +347,7 @@
 
   setInterval(() => {
     if (!isUnlocked() || !S.enabled || !S.auto || !board) return;
+    if (autoMoving) return;
     const map = snapshot();
     if (!map || !Object.keys(map).length) return;
     const sig = sigOf(map);
@@ -384,7 +390,13 @@
     if (fen === prevFen) { if (!result) setStatus("your move"); return; }
     prevFen = fen;
 
-    if (cache.has(fen)) { result = cache.get(fen); render(); setStatus("your move"); return; }
+    if (cache.has(fen)) {
+      result = cache.get(fen);
+      render();
+      setStatus("your move");
+      maybeAutoMove(fen, sigOf(map));
+      return;
+    }
 
     const id = ++reqId;
     setStatus("thinking…");
@@ -414,11 +426,115 @@
     if (cache.size > 250) cache.delete(cache.keys().next().value);
     setStatus("your move");
     render();
+    maybeAutoMove(fen, sigOf(map));
   }
 
   function retry() {
     clearTimeout(retryTimer);
     retryTimer = setTimeout(() => forceAnalyze(), 4000);
+  }
+
+  /* ---------- auto-play ---------- */
+  function maybeAutoMove(fen, sig) {
+    clearTimeout(moveTimer);
+    if (!S.autoMove || !S.enabled || autoMoving) return;
+    if (!result || !result.bestmove || !fen) return;
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(result.bestmove)) return;
+    if (fen !== prevFen) return;
+    if (st.turn !== myColor()) return;
+    const uci = result.bestmove;
+    if (uci === lastPlayed) return;
+    const min = Math.max(0, Number(S.moveDelayMin) || 0);
+    const max = Math.max(min, Number(S.moveDelayMax) || min);
+    const delay = min === max ? min : min + Math.random() * (max - min);
+    moveTimer = setTimeout(() => tryMove(sig, uci, 0), Math.round(delay));
+  }
+
+  function tryMove(sig, uci, attempt) {
+    if (!board || autoMoving) return;
+    const map = snapshot();
+    if (!map) return;
+    if (sigOf(map) !== sig) { log("auto-move: position changed, skipped"); return; }
+    if (isDragging()) {
+      if (attempt >= 4) { log("auto-move: still dragging, gave up"); return; }
+      moveTimer = setTimeout(() => tryMove(sig, uci, attempt + 1), 180);
+      return;
+    }
+    playMove(uci, map);
+  }
+
+  function sqCenter(sq) {
+    const [f, r] = unalg(sq);
+    const rect = board.getBoundingClientRect();
+    const sqSize = rect.width / 8;
+    const flip = isFlipped();
+    return {
+      x: rect.left + (flip ? 7 - f + 0.5 : f + 0.5) * sqSize,
+      y: rect.top + (flip ? r + 0.5 : 7 - r + 0.5) * sqSize,
+    };
+  }
+
+  function fire(type, x, y) {
+    let target = document.elementFromPoint(x, y);
+    if (!target || target === board || (overlay && overlay.contains(target)) || target === evalbar)
+      target = board || document.body;
+    const opts = {
+      bubbles: true, cancelable: true, composed: true,
+      clientX: x, clientY: y, screenX: x, screenY: y,
+      button: 0, buttons: type === "pointerup" ? 0 : 1,
+      pointerId: 1, pointerType: "mouse", isPrimary: true, view: window,
+    };
+    target.dispatchEvent(new PointerEvent(type, opts));
+  }
+
+  async function pickQueen() {
+    const els = allElements(document.documentElement).filter((e) =>
+      e.classList && [...e.classList].some((c) => /promotion-piece|promotion-option/i.test(c)));
+    const q = els.find((e) =>
+      [...e.classList].some((c) => /^(queen|q)$/i.test(c)) || e.getAttribute("data-piece") === "q");
+    if (!q) { log("promotion: queen button not found"); return; }
+    const r = q.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    fire("pointerdown", x, y);
+    await sleep(20);
+    fire("pointerup", x, y);
+    await sleep(160);
+    if (q.isConnected && q.getBoundingClientRect().width) { q.click(); log("promotion: fallback click"); }
+  }
+
+  async function playMove(uci, map) {
+    if (autoMoving || !board) return;
+    const fromSq = uci.slice(0, 2), toSq = uci.slice(2, 4);
+    if (fromSq === toSq) return;
+    const piece = map[fromSq];
+    if (!piece) { log(`auto-move: no piece on ${fromSq}`); return; }
+
+    autoMoving = true;
+    lastPlayed = uci;
+    analyzedSig = "";
+    lastSig = "";
+    lastSigAt = Date.now();
+    log(`auto-move ${uci}`);
+
+    try {
+      const a = sqCenter(fromSq), b = sqCenter(toSq);
+      fire("pointerdown", a.x, a.y);
+      await sleep(22);
+      fire("pointermove", a.x + (b.x - a.x) * 0.45, a.y + (b.y - a.y) * 0.45);
+      await sleep(22);
+      fire("pointermove", b.x, b.y);
+      await sleep(22);
+      fire("pointerup", b.x, b.y);
+
+      const promo = piece.toLowerCase() === "p" && (toSq[1] === "8" || toSq[1] === "1");
+      if (promo) { await sleep(150); await pickQueen(); }
+    } finally {
+      await sleep(200);
+      autoMoving = false;
+      result = null;
+      clear();
+      setStatus("played");
+    }
   }
 
   /* ---------- panel ---------- */
@@ -445,8 +561,10 @@
   }
 
   function paintSlider(slider) {
-    const min = +slider.min || 800, max = +slider.max || 3200;
-    const pct = Math.max(0, Math.min(100, ((+slider.value - min) / (max - min)) * 100));
+    const min = slider.min !== "" ? +slider.min : 800;
+    const max = slider.max !== "" ? +slider.max : 3200;
+    const span = max - min;
+    const pct = span > 0 ? Math.max(0, Math.min(100, ((+slider.value - min) / span) * 100)) : 0;
     slider.style.background = `linear-gradient(90deg,#f3f4f6 ${pct}%,#23262e ${pct}%)`;
   }
 
@@ -471,11 +589,25 @@
             <label>Strength</label>
             <div class="elo-wrap"><span class="tier">${eloTier(S.elo)}</span><output>${S.elo}</output></div>
           </div>
-          <input type="range" min="800" max="3200" step="50" value="${S.elo}">
+          <input class="elo-slider" type="range" min="800" max="3200" step="50" value="${S.elo}">
           <div class="ticks"><span>800</span><span>2000</span><span>3200</span></div>
+        </div>
+        <div class="ctrl delay-ctrl">
+          <div class="ctrl-top">
+            <label>Minimum move delay</label>
+            <output class="min-delay-output">${((S.moveDelayMin || 0) / 1000).toFixed(2)}s</output>
+          </div>
+          <input class="delay-slider min-delay" type="range" min="0" max="10000" step="100" value="${S.moveDelayMin}">
+          <div class="ctrl-top delay-row">
+            <label>Maximum move delay</label>
+            <output class="max-delay-output">${((S.moveDelayMax || 0) / 1000).toFixed(2)}s</output>
+          </div>
+          <input class="delay-slider max-delay" type="range" min="0" max="10000" step="100" value="${S.moveDelayMax}">
+          <div class="ticks"><span>0s</span><span>5s</span><span>10s</span></div>
         </div>
         <div class="toggles">
           <button data-t="auto">${ICONS.bolt}<span class="lbl">Auto</span><span class="ind"></span></button>
+          <button data-t="autoMove">${ICONS.play}<span class="lbl">Auto move</span><span class="ind"></span></button>
           <button data-t="showArrow">${ICONS.arrow}<span class="lbl">Arrow</span><span class="ind"></span></button>
           <button data-t="showEval">${ICONS.bar}<span class="lbl">Eval bar</span><span class="ind"></span></button>
           <button data-t="onlyMyTurn">${ICONS.turn}<span class="lbl">My turn</span><span class="ind"></span></button>
@@ -538,7 +670,7 @@
       navigator.clipboard.writeText(LOG.join("\n"));
       log("log copied");
     };
-    const slider = panel.querySelector("input");
+    const slider = panel.querySelector(".elo-slider");
     slider.oninput = (e) => {
       S.elo = +e.target.value;
       panel.querySelector("output").textContent = S.elo;
@@ -547,6 +679,32 @@
       chrome.storage.local.set({ elo: S.elo });
     };
     slider.onchange = () => forceAnalyze();
+    const minDelaySlider = panel.querySelector(".min-delay");
+    const maxDelaySlider = panel.querySelector(".max-delay");
+    const setDelayOutputs = () => {
+      panel.querySelector(".min-delay-output").textContent = ((S.moveDelayMin || 0) / 1000).toFixed(2) + "s";
+      panel.querySelector(".max-delay-output").textContent = ((S.moveDelayMax || 0) / 1000).toFixed(2) + "s";
+      paintSlider(minDelaySlider);
+      paintSlider(maxDelaySlider);
+    };
+    minDelaySlider.oninput = (e) => {
+      S.moveDelayMin = +e.target.value;
+      if (S.moveDelayMin > S.moveDelayMax) {
+        S.moveDelayMax = S.moveDelayMin;
+        maxDelaySlider.value = S.moveDelayMax;
+      }
+      setDelayOutputs();
+      chrome.storage.local.set({ moveDelayMin: S.moveDelayMin, moveDelayMax: S.moveDelayMax });
+    };
+    maxDelaySlider.oninput = (e) => {
+      S.moveDelayMax = +e.target.value;
+      if (S.moveDelayMax < S.moveDelayMin) {
+        S.moveDelayMin = S.moveDelayMax;
+        minDelaySlider.value = S.moveDelayMin;
+      }
+      setDelayOutputs();
+      chrome.storage.local.set({ moveDelayMin: S.moveDelayMin, moveDelayMax: S.moveDelayMax });
+    };
     panel.querySelectorAll("button[data-t]").forEach((b) => {
       b.onclick = () => chrome.storage.local.set({ [b.dataset.t]: !S[b.dataset.t] });
     });
@@ -568,11 +726,19 @@
 
   function syncPanel() {
     if (!panel) return;
-    const slider = panel.querySelector("input");
+    const slider = panel.querySelector(".elo-slider");
     panel.querySelector("output").textContent = S.elo;
     panel.querySelector(".tier").textContent = eloTier(S.elo);
     slider.value = S.elo;
     paintSlider(slider);
+    const minDelaySlider = panel.querySelector(".min-delay");
+    const maxDelaySlider = panel.querySelector(".max-delay");
+    minDelaySlider.value = S.moveDelayMin;
+    maxDelaySlider.value = S.moveDelayMax;
+    panel.querySelector(".min-delay-output").textContent = ((S.moveDelayMin || 0) / 1000).toFixed(2) + "s";
+    panel.querySelector(".max-delay-output").textContent = ((S.moveDelayMax || 0) / 1000).toFixed(2) + "s";
+    paintSlider(minDelaySlider);
+    paintSlider(maxDelaySlider);
     panel.querySelectorAll("button[data-t]").forEach((b) => b.classList.toggle("on", !!S[b.dataset.t]));
   }
 

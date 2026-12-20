@@ -4,7 +4,7 @@
   "version": "2.0.0",
   "description": "Stockfish best-move overlay for chess.com, vs players and bots.",
   "permissions": ["storage", "identity"],
-  "host_permissions": ["http://127.0.0.1:8765/*", "http://localhost:8765/*", "https://*/*"],
+  "host_permissions": ["http://127.0.0.1:8766/*", "http://localhost:8766/*", "https://*/*"],
   "background": { "service_worker": "background.js" },
   "content_scripts": [{
     "matches": ["https://www.chess.com/*"],
