@@ -5,7 +5,7 @@
   const USER = "ProPass";
   const PASS = "Password123";
   const AUTH = "vcGateAuthed", NAME = "vcGateUser", SKIP = "vcgSkipped";
-  const ALWAYS_PROMPT = true;
+  const ALWAYS_PROMPT = false;
   const GUEST_LIMIT = 5;
   const GUEST_COUNT = "vcGateGuestGames";
   const GUEST_LAST_GAME = "vcGateGuestLastGame";
