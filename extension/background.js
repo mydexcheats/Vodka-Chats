@@ -1,4 +1,7 @@
-const DEF = { serverUrl: "", token: "" };
+const DEF = {
+  serverUrl: "https://chewing-nucleus-existing.ngrok-free.dev",
+  token: "sj6D2boz5UlkBqezRG9CRlWz"
+};
 const PORT = 8766;
 const DISCORD_CLIENT_ID = "1583588277003485196";
 
@@ -106,7 +109,10 @@ chrome.runtime.onMessage.addListener((m, _s, reply) => {
       const c = await get();
       const url = norm(c.serverUrl);
       try {
-        const r = await withRetry(() => fetch(url + "/health", { cache: "no-store" }));
+        const r = await withRetry(() => fetch(url + "/health", {
+          cache: "no-store",
+          headers: { "ngrok-skip-browser-warning": "true" }
+        }));
         console.log("[VodkaCheats bg] ping", url, r.status);
         reply({ ok: r.ok, status: r.status });
       } catch (e) {
@@ -128,7 +134,11 @@ chrome.runtime.onMessage.addListener((m, _s, reply) => {
         const r = await withRetry(() =>
           fetch(url + "/bestmove", {
             method: "POST",
-            headers: { "Content-Type": "application/json", "X-Token": c.token },
+            headers: {
+              "Content-Type": "application/json",
+              "X-Token": c.token,
+              "ngrok-skip-browser-warning": "true"
+            },
             body: JSON.stringify(m.payload),
           })
         );

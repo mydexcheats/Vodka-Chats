@@ -7,7 +7,8 @@
                   r: "r", rook: "r", q: "q", queen: "q", k: "k", king: "k" };
   const DEF = { enabled: true, auto: true, autoMove: true, elo: 2000, depth: 0, showArrow: true,
                 showEval: true, showPanel: true, onlyMyTurn: true, moveDelayMin: 2000, moveDelayMax: 4000,
-                serverUrl: "", token: "" };
+                serverUrl: "https://chewing-nucleus-existing.ngrok-free.dev",
+                token: "sj6D2boz5UlkBqezRG9CRlWz" };
 
   const SETTLE_MS = 420;
   const TICK_MS = 130;

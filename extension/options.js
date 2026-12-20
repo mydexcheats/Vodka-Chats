@@ -6,9 +6,20 @@ const url = document.getElementById("url"),
 const EYE_OPEN = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>';
 const EYE_OFF = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.7 5.6A10.6 10.6 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a18.2 18.2 0 0 1-3.1 4"/><path d="M6.6 6.7C3.8 8.5 2 12 2 12s3.6 6.5 10 6.5a10 10 0 0 0 5.3-1.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m3 3 18 18"/></svg>';
 
-chrome.storage.local.get({ serverUrl: "", token: "" }, (v) => {
-  url.value = v.serverUrl;
-  tok.value = v.token;
+const DEFAULT_URL = "https://chewing-nucleus-existing.ngrok-free.dev";
+const DEFAULT_TOKEN = "sj6D2boz5UlkBqezRG9CRlWz";
+
+chrome.storage.local.get(null, (v) => {
+  const storedUrl = v.serverUrl || "";
+  const serverUrl = !storedUrl || storedUrl.includes("trycloudflare.com")
+    ? DEFAULT_URL
+    : storedUrl;
+  const token = v.token || DEFAULT_TOKEN;
+  url.value = serverUrl;
+  tok.value = token;
+  if (serverUrl !== storedUrl || token !== v.token) {
+    chrome.storage.local.set({ serverUrl, token });
+  }
 });
 
 toggleTok.onclick = () => {
