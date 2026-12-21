@@ -235,6 +235,37 @@ html:not([data-vc-unlocked]) #vc-overlay{
   background:#e1e4ea;color:#3f4654;
 }
 
+#vc-panel .review-go{
+  all:unset;box-sizing:border-box;
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  width:100%;height:38px;padding:0 14px;border-radius:9px;
+  background:#15171c;border:1px solid #22252d;color:#cfd3dc;
+  font-weight:600;font-size:12px;cursor:pointer;
+}
+#vc-panel .review-go:hover{background:#1b1e24;border-color:#303540;color:#fff}
+#vc-panel .review-card{
+  max-height:220px;overflow:auto;padding:10px;border-radius:9px;
+  background:#0b0c0f;border:1px solid #20232a;
+}
+#vc-panel .review-head{
+  display:flex;justify-content:space-between;gap:8px;
+  font-size:11px;font-weight:600;color:#aeb4bf;margin-bottom:8px;
+}
+#vc-panel .review-status{color:#727987;font-weight:500}
+#vc-panel .review-results{display:flex;flex-direction:column;gap:5px}
+#vc-panel .review-row{
+  display:grid;grid-template-columns:36px 74px 1fr;gap:6px;
+  font:500 10.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;color:#969dab;
+}
+#vc-panel .review-row .label{font-weight:700;color:#d7dae0}
+#vc-panel .review-row .brilliant{color:#b78cff}
+#vc-panel .review-row .great{color:#58d6c7}
+#vc-panel .review-row .best{color:#34c77b}
+#vc-panel .review-row .good{color:#79b8ff}
+#vc-panel .review-row .inaccuracy{color:#e5b85c}
+#vc-panel .review-row .mistake{color:#ef9a62}
+#vc-panel .review-row .blunder{color:#e86f66}
+
 #vc-panel .row{display:flex;gap:8px}
 #vc-panel .row button{
   all:unset;box-sizing:border-box;
@@ -280,6 +311,6 @@ html:not([data-vc-unlocked]) #vc-overlay{
   background:#111215;pointer-events:none;
   border:1px solid #2a2e37;
 }
-#vc-eval i{display:block;width:100%;background:#f0f2f5;transition:height .2s ease}
+#vc-eval i{display:block;width:100%;background:#f0f2f5;will-change:height}
 #vc-overlay{position:fixed;inset:0;pointer-events:none;z-index:2147483050}
 #vc-overlay svg{width:100%;height:100%;display:block}

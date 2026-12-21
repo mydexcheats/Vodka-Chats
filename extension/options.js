@@ -7,7 +7,7 @@ const EYE_OPEN = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" st
 const EYE_OFF = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.7 5.6A10.6 10.6 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a18.2 18.2 0 0 1-3.1 4"/><path d="M6.6 6.7C3.8 8.5 2 12 2 12s3.6 6.5 10 6.5a10 10 0 0 0 5.3-1.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m3 3 18 18"/></svg>';
 
 const DEFAULT_URL = "https://chewing-nucleus-existing.ngrok-free.dev";
-const DEFAULT_TOKEN = "sj6D2boz5UlkBqezRG9CRlWz";
+const DEFAULT_TOKEN = "";
 
 chrome.storage.local.get(null, (v) => {
   const storedUrl = v.serverUrl || "";
@@ -17,7 +17,7 @@ chrome.storage.local.get(null, (v) => {
   const token = v.token || DEFAULT_TOKEN;
   url.value = serverUrl;
   tok.value = token;
-  if (serverUrl !== storedUrl || token !== v.token) {
+  if (serverUrl !== storedUrl) {
     chrome.storage.local.set({ serverUrl, token });
   }
 });

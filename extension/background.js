@@ -1,6 +1,6 @@
 const DEF = {
   serverUrl: "https://chewing-nucleus-existing.ngrok-free.dev",
-  token: "sj6D2boz5UlkBqezRG9CRlWz"
+  token: ""
 };
 const PORT = 8766;
 const DISCORD_CLIENT_ID = "1583588277003485196";
@@ -148,6 +148,30 @@ chrome.runtime.onMessage.addListener((m, _s, reply) => {
         reply({ ok: true, data });
       } catch (e) {
         console.log("[VodkaCheats bg] POST failed", String(e));
+        reply({ ok: false, error: "unreachable: " + url });
+      }
+    })();
+    return true;
+  }
+  if (m.type === "review-pgn") {
+    (async () => {
+      const c = await get();
+      const url = norm(c.serverUrl);
+      if (!c.token) return reply({ ok: false, error: "no token — set it in extension options" });
+      try {
+        const r = await fetch(url + "/review", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Token": c.token,
+            "ngrok-skip-browser-warning": "true"
+          },
+          body: JSON.stringify({ pgn: m.pgn || "" })
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) return reply({ ok: false, error: data.error || "http " + r.status });
+        reply({ ok: true, moves: data.moves || [] });
+      } catch (e) {
         reply({ ok: false, error: "unreachable: " + url });
       }
     })();
